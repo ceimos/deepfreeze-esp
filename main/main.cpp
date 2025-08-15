@@ -6,6 +6,31 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
+// Motion detection function
+bool detect_motion(const uint8_t* curr_buf, const uint8_t* prev_buf, int buf_size, int totalPixels, int& motion_frame_count, const int MOTION_FRAME_THRESHOLD) {
+    int diff_count = 0;
+    int total_diff = 0;
+    for (uint32_t i = 0; i < buf_size; i += 2) {
+        uint8_t curr_gray = rgb565_to_gray(curr_buf[i], curr_buf[i+1]);
+        uint8_t prev_gray = rgb565_to_gray(prev_buf[i], prev_buf[i+1]);
+        int diff = abs(curr_gray - prev_gray);
+        total_diff += diff;
+        if (diff > 50) diff_count++;
+    }
+    int avg_diff = total_diff / totalPixels;
+    if (avg_diff > 20 && diff_count > totalPixels * 30 / 100) {
+        motion_frame_count++;
+        if (motion_frame_count >= MOTION_FRAME_THRESHOLD) {
+            ESP_LOGI("main", "Confirmed motion. Capturing frame...");
+            motion_frame_count = 0;
+            // TODO: Save or process the frame here
+        }
+        return true;
+    } else {
+        motion_frame_count = 0;
+        return false;
+    }
+}
 uint8_t rgb565_to_gray(uint8_t high, uint8_t low) {
     uint16_t pixel = (high << 8) | low;
     uint8_t r = (pixel >> 11) & 0x1F;
@@ -52,31 +77,8 @@ extern "C" void app_main(void)
         if (pic) {
             bsp_display_lock(0);
             bool motion_detected = false;
-
             if (!first_frame) {
-                int diff_count = 0;
-                int total_diff = 0;
-
-                for (uint32_t i = 0; i < cam_buff_size; i += 2) {
-                    uint8_t curr_gray = rgb565_to_gray(pic->buf[i], pic->buf[i+1]);
-                    uint8_t prev_gray = rgb565_to_gray(prev_buff[i], prev_buff[i+1]);
-                    int diff = abs(curr_gray - prev_gray);
-                    total_diff += diff;
-                    if (diff > 50) diff_count++;
-                }
-
-                int avg_diff = total_diff / totalPixels;
-                if (avg_diff > 20 && diff_count > totalPixels * 30 / 100) {
-                    motion_detected = true;
-                    motion_frame_count++;
-                    if (motion_frame_count >= MOTION_FRAME_THRESHOLD) {
-                        ESP_LOGI("main", "Confirmed motion. Capturing frame...");
-                        motion_frame_count = 0;
-                        // TODO: Save or process the frame here
-                    }
-                } else {
-                    motion_frame_count = 0;
-                }
+                motion_detected = detect_motion(pic->buf, prev_buff, cam_buff_size, totalPixels, motion_frame_count, MOTION_FRAME_THRESHOLD);
             } else {
                 first_frame = false;
             }
