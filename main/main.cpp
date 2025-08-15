@@ -6,19 +6,23 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
+uint8_t rgb565_to_gray(uint8_t high, uint8_t low) {
+    uint16_t pixel = (high << 8) | low;
+    uint8_t r = (pixel >> 11) & 0x1F;
+    uint8_t g = (pixel >> 5) & 0x3F;
+    uint8_t b = pixel & 0x1F;
+    return (r * 76 + g * 150 + b * 30) >> 8;
+}
+
 extern "C" void app_main(void)
 {
-    // 1. Initialize I2C (required for camera)
     bsp_i2c_init();
-
-    // 2. Initialize LCD display (with LVGL)
     bsp_display_start();
     bsp_display_backlight_on();
 
-    // 3. Initialize camera with default config
     camera_config_t camera_config = BSP_CAMERA_DEFAULT_CONFIG;
-    camera_config.frame_size = FRAMESIZE_240X240; // or FRAMESIZE_QQVGA
-    camera_config.pixel_format = PIXFORMAT_RGB565; // Match LCD color format
+    camera_config.frame_size = FRAMESIZE_240X240;
+    camera_config.pixel_format = PIXFORMAT_RGB565;
     esp_err_t err = esp_camera_init(&camera_config);
     if (err != ESP_OK) {
         ESP_LOGE("main", "Camera Init Failed");
@@ -28,24 +32,59 @@ extern "C" void app_main(void)
     s->set_vflip(s, BSP_CAMERA_VFLIP);
     s->set_hmirror(s, BSP_CAMERA_HMIRROR);
 
-    // 4. Allocate buffer for LVGL canvas
     uint32_t cam_buff_size = BSP_LCD_H_RES * BSP_LCD_V_RES * 2;
     uint8_t *cam_buff = (uint8_t*)heap_caps_malloc(cam_buff_size, MALLOC_CAP_SPIRAM);
+    uint8_t *prev_buff = (uint8_t*)heap_caps_malloc(cam_buff_size, MALLOC_CAP_SPIRAM);
 
-    // 5. Create LVGL canvas
     bsp_display_lock(0);
     lv_obj_t *camera_canvas = lv_canvas_create(lv_scr_act());
     lv_canvas_set_buffer(camera_canvas, cam_buff, BSP_LCD_H_RES, BSP_LCD_V_RES, LV_COLOR_FORMAT_RGB565);
     lv_obj_center(camera_canvas);
     bsp_display_unlock();
 
-    // 6. Main loop: fetch camera frame and display
+    bool first_frame = true;
+    int totalPixels = BSP_LCD_H_RES * BSP_LCD_V_RES;
+    int motion_frame_count = 0;
+    const int MOTION_FRAME_THRESHOLD = 3;
+
     while (1) {
         camera_fb_t *pic = esp_camera_fb_get();
         if (pic) {
             bsp_display_lock(0);
+            bool motion_detected = false;
+
+            if (!first_frame) {
+                int diff_count = 0;
+                int total_diff = 0;
+
+                for (uint32_t i = 0; i < cam_buff_size; i += 2) {
+                    uint8_t curr_gray = rgb565_to_gray(pic->buf[i], pic->buf[i+1]);
+                    uint8_t prev_gray = rgb565_to_gray(prev_buff[i], prev_buff[i+1]);
+                    int diff = abs(curr_gray - prev_gray);
+                    total_diff += diff;
+                    if (diff > 50) diff_count++;
+                }
+
+                int avg_diff = total_diff / totalPixels;
+                if (avg_diff > 20 && diff_count > totalPixels * 30 / 100) {
+                    motion_detected = true;
+                    motion_frame_count++;
+                    if (motion_frame_count >= MOTION_FRAME_THRESHOLD) {
+                        ESP_LOGI("main", "Confirmed motion. Capturing frame...");
+                        motion_frame_count = 0;
+                        // TODO: Save or process the frame here
+                    }
+                } else {
+                    motion_frame_count = 0;
+                }
+            } else {
+                first_frame = false;
+            }
+
             memcpy(cam_buff, pic->buf, cam_buff_size);
+            memcpy(prev_buff, pic->buf, cam_buff_size);
             esp_camera_fb_return(pic);
+
             if (BSP_LCD_BIGENDIAN) {
                 lv_draw_sw_rgb565_swap(cam_buff, cam_buff_size);
             }
