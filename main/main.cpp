@@ -5,6 +5,18 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "iot_button.h"
+#include <button_gpio.h>
+#include <button_adc.h>
+
+uint8_t rgb565_to_gray(uint8_t high, uint8_t low) {
+    uint16_t pixel = (high << 8) | low;
+    uint8_t r = (pixel >> 11) & 0x1F;
+    uint8_t g = (pixel >> 5) & 0x3F;
+    uint8_t b = pixel & 0x1F;
+    return (r * 76 + g * 150 + b * 30) >> 8;
+}
+
 
 // Motion detection function
 bool detect_motion(const uint8_t* curr_buf, const uint8_t* prev_buf, int buf_size, int totalPixels, int& motion_frame_count, const int MOTION_FRAME_THRESHOLD) {
@@ -31,12 +43,11 @@ bool detect_motion(const uint8_t* curr_buf, const uint8_t* prev_buf, int buf_siz
         return false;
     }
 }
-uint8_t rgb565_to_gray(uint8_t high, uint8_t low) {
-    uint16_t pixel = (high << 8) | low;
-    uint8_t r = (pixel >> 11) & 0x1F;
-    uint8_t g = (pixel >> 5) & 0x3F;
-    uint8_t b = pixel & 0x1F;
-    return (r * 76 + g * 150 + b * 30) >> 8;
+// Play button callback flag
+static bool capture_requested = false;
+
+static void play_btn_cb(void *arg, void *usr_data) {
+    capture_requested = true;
 }
 
 extern "C" void app_main(void)
@@ -44,6 +55,23 @@ extern "C" void app_main(void)
     bsp_i2c_init();
     bsp_display_start();
     bsp_display_backlight_on();
+
+    // ADC button setup for PLAY (ADC1_CH0, voltage ≈ 1.98V)
+    button_config_t btn_cfg = {0};
+    button_adc_config_t adc_cfg = {
+        .unit_id = ADC_UNIT_1,
+        .adc_channel = 0,         // ADC1_CH0
+        .button_index = 1,        // Index for PLAY button
+        .min = 1700,              // Minimum mV threshold (adjust as needed)
+        .max = 2100,              // Maximum mV threshold (adjust as needed)
+    };
+    button_handle_t play_btn = NULL;
+    esp_err_t ret = iot_button_new_adc_device(&btn_cfg, &adc_cfg, &play_btn);
+    if (play_btn == NULL) {
+        ESP_LOGE("main", "PLAY button create failed");
+    } else {
+        iot_button_register_cb(play_btn, BUTTON_PRESS_DOWN, NULL, play_btn_cb, NULL);
+    }
 
     camera_config_t camera_config = BSP_CAMERA_DEFAULT_CONFIG;
     camera_config.frame_size = FRAMESIZE_240X240;
@@ -85,6 +113,14 @@ extern "C" void app_main(void)
 
             memcpy(cam_buff, pic->buf, cam_buff_size);
             memcpy(prev_buff, pic->buf, cam_buff_size);
+
+            // Capture frame if play button pressed
+            if (capture_requested) {
+                ESP_LOGI("main", "PLAY button pressed. Capturing frame...");
+                // TODO: Save or process the frame here
+                capture_requested = false;
+            }
+
             esp_camera_fb_return(pic);
 
             if (BSP_LCD_BIGENDIAN) {
